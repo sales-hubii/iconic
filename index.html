@@ -432,6 +432,7 @@ textarea.f-input{ resize: vertical; }
 .hx .msel>summary{list-style:none;display:inline-block;min-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .hx .msel>summary::-webkit-details-marker{display:none}
 .hx .msel>summary::after{content:'▾';margin-left:8px;color:var(--muted)}
+.hx .msel .mpop.mpop-s{min-width:200px}
 .hx .msel .mpop{position:absolute;z-index:30;top:calc(100% + 6px);left:0;min-width:300px;max-height:340px;overflow:auto;background:var(--surface);border:1px solid var(--line-2);border-radius:var(--r-md);box-shadow:0 10px 30px rgba(20,16,60,.14);padding:6px}
 .hx .msel .mtop{display:flex;justify-content:space-between;align-items:center;padding:4px 8px 6px;border-bottom:1px solid var(--line);margin-bottom:4px}
 .hx .msel .mcount{font-size:11.5px;color:var(--muted)}
@@ -4275,18 +4276,21 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
     let S = null, S0 = null;
     const sinceLbl = () => (S && S.meses && S.meses.length) ? mesLabel(S.meses[0].mes) : 'jul/26';
     // jet: 'add' = visão total (com Jet-Oil, padrão de hoje) · 'iconic' = sem hubs Jet-Oil
-    const ui = { view: 'geral', da: 'all', mes: 'all', hubs: [], cmp: [null, null], detail: false, win: '4', scope: 'ativa', q: {}, sort: {}, jet: 'add' };
+    const ui = { view: 'geral', da: 'all', meses: [], hubs: [], cmp: [null, null], detail: false, win: '4', scope: 'ativa', q: {}, sort: {}, jet: 'add' };
     let RAW = null;
     // filtro de hubs (multisseleção): vazio = todos
     const hubOn = key => !ui.hubs.length || ui.hubs.includes(key);
     // com mês selecionado, a janela de 4 semanas não se aplica: vale o mês inteiro
-    const winEff = () => ui.mes !== 'all' ? 'all' : ui.win;
+    const mesFilt = () => ui.meses.length > 0 && !!S0 && ui.meses.length < S0.meses.length;
+    const winEff = () => mesFilt() ? 'all' : ui.win;
     const mesOf = w => String(w || '').slice(0, 7);
 
     // S é sempre derivado de S0 (base completa) conforme o filtro de mês
     function applyFilters(){
-      const b = S0, sel = ui.mes, all = sel === 'all';
-      const meses = all ? b.meses : b.meses.filter(m => m.mes === sel);
+      const b = S0;
+      ui.meses = ui.meses.filter(m => b.meses.some(x => x.mes === m));
+      const all = !ui.meses.length || ui.meses.length === b.meses.length, sel = all ? 'all' : ui.meses.slice().sort();
+      const meses = all ? b.meses : b.meses.filter(m => ui.meses.includes(m.mes));
       const sumF = k => meses.reduce((s, r) => s + (r[k] || 0), 0);
       const total = all ? b.total : { mes: 'TOTAL', gmv_valido: sumF('gmv_valido'), gmv_todos_status: sumF('gmv_todos_status'), gmv_cancelado: sumF('gmv_cancelado'), pedidos: sumF('pedidos'), unidades: sumF('unidades') };
       const daByMes = {};
@@ -4302,9 +4306,12 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
         });
       }
       let pedidosValidos = Object.values(daTotal).reduce((s, r) => s + (r.pedidos_validos || 0), 0);
-      const partial = !!b.partial && (all || sel === b.meses[b.meses.length - 1].mes);
-      const perSla = (!b.slaHasPer || all) ? 'TOTAL' : sel;
-      let hubs = (all || !Object.keys(b.hubsByMes).length) ? b.hubs : (b.hubsByMes[sel] || []);
+      const partial = !!b.partial && (all || ui.meses.includes(b.meses[b.meses.length - 1].mes));
+      // SLA: mês único usa o período da consulta; vários meses somam/ponderam os períodos escolhidos
+      const sla = (all || !b.slaHasPer) ? { t: b.slaTotalsBy.TOTAL || {}, a: b.slaAllBy.TOTAL || null, h: b.slaHubsBy.TOTAL || [] }
+        : sel.length === 1 ? { t: b.slaTotalsBy[sel[0]] || {}, a: b.slaAllBy[sel[0]] || null, h: b.slaHubsBy[sel[0]] || [] }
+        : mergeSla(b, sel);
+      let hubs = (all || !Object.keys(b.hubsByMes).length) ? b.hubs : mergeHubs(sel.map(m => b.hubsByMes[m] || []));
       let mesesF = meses, totalF = total, daTotalF = daTotal, daByMesF = daByMes;
       const byHub = ui.hubs.length > 0 && !b.semMes && meses.some(m => b.hubsByMes[m.mes]);
       if(byHub){
@@ -4337,10 +4344,46 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       S = Object.assign({}, b, {
         meses: mesesF, total: totalF, daTotal: daTotalF, daByMes: daByMesF, pedidosValidos, partial, byHub,
         hubs,
-        slaTotals: b.slaTotalsBy[perSla] || {}, slaAll: b.slaAllBy[perSla] || null, slaHubs: b.slaHubsBy[perSla] || [],
+        slaTotals: sla.t, slaAll: sla.a, slaHubs: sla.h,
         complete: partial ? mesesF.slice(0, -1) : mesesF,
         ops: prepOps(b.opsRaw, b.ref, sel),
       });
+    }
+    // vários meses: soma por hub (consumidores não somam entre meses, ficam em branco)
+    function mergeHubs(lists){
+      if(lists.length === 1) return lists[0];
+      const m = new Map();
+      lists.flat().forEach(r => {
+        const k = r.hub_nome + '|' + r.cidade, a = m.get(k);
+        if(!a){ m.set(k, Object.assign({}, r, { consumidores: null })); return; }
+        ['gmv_valido', 'transacoes', 'unidades', 'cancelados', 'recusas_ruptura', 'recusas_preco', 'recusas_fora_portfolio'].forEach(f => { a[f] = (a[f] || 0) + (r[f] || 0); });
+        a.mix_skus = Math.max(a.mix_skus || 0, r.mix_skus || 0);
+        if(r.primeira_compra && (!a.primeira_compra || r.primeira_compra < a.primeira_compra)) a.primeira_compra = r.primeira_compra;
+        if(r.ultima_compra && (!a.ultima_compra || r.ultima_compra > a.ultima_compra)) a.ultima_compra = r.ultima_compra;
+      });
+      const out = [...m.values()];
+      out.forEach(h => { h.ticket_medio = h.transacoes ? h.gmv_valido / h.transacoes : null; const tt = (h.transacoes || 0) + (h.cancelados || 0); h.pct_cancelamento = tt ? 100 * (h.cancelados || 0) / tt : null; });
+      const tot = out.reduce((s, r) => s + (r.gmv_valido || 0), 0);
+      out.sort((a, b) => b.gmv_valido - a.gmv_valido).forEach((r, i) => { r.rank_geral = i + 1; r.pct_gmv = tot ? 100 * r.gmv_valido / tot : 0; });
+      return out;
+    }
+    function mergeSla(b, sel){
+      const SUM = ['gmv_valido', 'gmv_cancelado', 'pedidos', 'cancelados', 'broadcasts_recebidos', 'recusas_ruptura', 'recusas_fora_portfolio', 'recusas_preco'];
+      const BC = ['pct_aceite', 'pct_recusa', 'pct_ignorado'], PED = ['pct_no_prazo', 'pct_reencaminhados', 'min_medio_ate_aceite', 'min_medio_ate_despacho'];
+      const merge = L => {
+        if(!L.length) return null;
+        const o = Object.assign({}, L[0], { periodo: 'SEL' });
+        SUM.forEach(k => { o[k] = L.reduce((s, r) => s + (r[k] || 0), 0); });
+        const w = (k, wk) => { let n = 0, t = 0; L.forEach(r => { if(r[k] != null && r[wk]){ n += r[wk]; t += r[k] * r[wk]; } }); return n ? t / n : null; };
+        BC.forEach(k => { o[k] = w(k, 'broadcasts_recebidos'); }); PED.forEach(k => { o[k] = w(k, 'pedidos'); });
+        o.pct_cancelamento = o.pedidos ? 100 * o.cancelados / o.pedidos : null;
+        return o;
+      };
+      const hubsM = new Map();
+      sel.forEach(m => (b.slaHubsBy[m] || []).forEach(r => { const k = r.da + '|' + r.hub; (hubsM.get(k) || hubsM.set(k, []).get(k)).push(r); }));
+      const t = {};
+      [...new Set(sel.flatMap(m => Object.keys(b.slaTotalsBy[m] || {})))].forEach(da => { t[da] = merge(sel.map(m => (b.slaTotalsBy[m] || {})[da]).filter(Boolean)); });
+      return { t, a: merge(sel.map(m => b.slaAllBy[m]).filter(Boolean)), h: [...hubsM.values()].map(merge) };
     }
     function refreshAll(){ applyFilters(); renderRail(); renderBar(); renderView(); }
     // litros: exatos por mês/hub só quando todos os SKUs vendidos têm o mesmo volume (hoje: tudo 1 L).
@@ -4354,14 +4397,14 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       const v = volUnico();
       if(v != null) return S.total.unidades * v;
       // mix de volumes: só a visão total, período inteiro (produtos não têm quebra por mês nem por hub)
-      if(ui.jet === 'iconic' || ui.mes !== 'all') return null;
+      if(ui.jet === 'iconic' || mesFilt()) return null;
       return S.produtos.reduce((s, p) => s + (p.litros || 0), 0);
     }
 
     // avisos honestos: o que não tem quebra por mês/hub nesta consulta
     function filterNote(view){
       const out = [];
-      if(ui.mes !== 'all' && view === 'produtos') out.push('Produtos não têm quebra mensal nesta consulta: mostram o período inteiro.');
+      if(mesFilt() && view === 'produtos') out.push('Produtos não têm quebra mensal nesta consulta: mostram o período inteiro.');
       if(S0.semMes && (view === 'hubs' || view === 'geral')) out.push('Os dados de hubs vieram sem quebra mensal: a API (api/resultados.js) precisa ser atualizada para o filtro de mês funcionar.');
       if(ui.hubs.length && view === 'produtos') out.push('A consulta de produtos (3610) não tem quebra por hub: esta visão segue no total. Para filtrar por hub, é preciso uma pergunta produto × hub no Metabase.');
       if(ui.hubs.length && view === 'geral' && S0.semMes) out.push('Os dados de hubs vieram sem quebra mensal: a visão geral segue no total.');
@@ -4673,17 +4716,19 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       const hubNames = [...names.values()].sort((a, b) => a.localeCompare(b, 'pt-BR'));
       ui.hubs = ui.hubs.filter(k => names.has(k));
       const hubOpts = hubNames.map(n => `<label class="mopt"><input type="checkbox" data-filter="hubchk" value="${esc(n)}"${ui.hubs.includes(n) ? ' checked' : ''}><span>${esc(n)}</span></label>`).join('');
-      const monthOpts = '<option value="all">Todos os meses</option>' + S0.meses.map((m, i) => `<option value="${esc(m.mes)}"${ui.mes === m.mes ? ' selected' : ''}>${esc(mesLabel(m.mes))}${S0.partial && i === S0.meses.length - 1 ? ' (parcial)' : ''}</option>`).join('');
+      const monthOpts = S0.meses.map((m, i) => `<label class="mopt"><input type="checkbox" data-filter="meschk" value="${esc(m.mes)}"${ui.meses.includes(m.mes) ? ' checked' : ''}><span>${esc(mesLabel(m.mes))}${S0.partial && i === S0.meses.length - 1 ? ' (parcial)' : ''}</span></label>`).join('');
       const jetSeg = `<div class="jetseg" role="group" aria-label="Considerar hubs Jet-Oil e AMPM"><button type="button" data-act="jet" data-v="iconic" aria-pressed="${ui.jet === 'iconic'}" title="Desconsidera os hubs com Jet-Oil ou AMPM no nome">Iconic</button><button type="button" data-act="jet" data-v="add" aria-pressed="${ui.jet === 'add'}" title="Visão total, com os hubs Jet-Oil e AMPM">+ Jet-Oil e AMPM</button></div>`;
-      const filters = jetSeg + `<label class="flt"><span>Mês</span><select class="fsel" data-filter="mes" aria-label="Filtrar por mês">${monthOpts}</select></label><div class="flt"><span>Hubs</span><details class="msel" id="hxHubSel"><summary class="fsel" aria-label="Filtrar por hubs">${esc(hubSummary())}</summary><div class="mpop" role="group" aria-label="Hubs"><div class="mtop"><button type="button" class="linkbtn" data-act="hubsall">Todos os hubs</button><span class="mcount">${ui.hubs.length ? ui.hubs.length + ' selecionado(s)' : ''}</span></div>${hubOpts}</div></details></div>`;
+      const filters = jetSeg + `<div class="flt"><span>Mês</span><details class="msel" id="hxMesSel"><summary class="fsel" aria-label="Filtrar por mês">${esc(mesSummary())}</summary><div class="mpop mpop-s" role="group" aria-label="Meses"><div class="mtop"><button type="button" class="linkbtn" data-act="mesall">Todos os meses</button><span class="mcount">${ui.meses.length ? ui.meses.length + ' selecionado(s)' : ''}</span></div>${monthOpts}</div></details></div><div class="flt"><span>Hubs</span><details class="msel" id="hxHubSel"><summary class="fsel" aria-label="Filtrar por hubs">${esc(hubSummary())}</summary><div class="mpop" role="group" aria-label="Hubs"><div class="mtop"><button type="button" class="linkbtn" data-act="hubsall">Todos os hubs</button><span class="mcount">${ui.hubs.length ? ui.hubs.length + ' selecionado(s)' : ''}</span></div>${hubOpts}</div></details></div>`;
       const chips = ui.da !== 'all'
         ? `<span class="lbl">Filtros</span><button type="button" class="fchip" data-act="da" data-da="all" aria-label="Remover filtro de DA"><span>DA: <b>${esc(dn(ui.da))}</b></span><span class="x">✕</span></button><button type="button" class="linkbtn" data-act="da" data-da="all">Limpar</button>`
         : '';
       return `<nav class="stabs" role="tablist" aria-label="Seções de resultados">${TABS.map(([v, l]) => `<a href="#" role="tab" data-act="view" data-v="${v}" ${ui.view === v ? 'aria-current="page"' : ''}>${l}</a>`).join('')}</nav>
-        <div class="period-line">${esc(mesLabel(first.mes))} a ${esc(mesLabel(last.mes))}${S.partial ? ' (mês em curso, parcial)' : ''}<span style="margin:0 6px">·</span>última compra registrada em ${dateBR(S.lastBuy)}${ui.jet === 'iconic' ? '<span style="margin:0 6px">·</span>visão ICONIC, sem hubs Jet-Oil e AMPM' : ''}</div>
+        <div class="period-line">${mesFilt() && ui.meses.length > 1 ? esc(S.meses.map(m => mesLabel(m.mes)).join(', ')) : esc(mesLabel(first.mes)) + ' a ' + esc(mesLabel(last.mes))}${S.partial ? ' (mês em curso, parcial)' : ''}<span style="margin:0 6px">·</span>última compra registrada em ${dateBR(S.lastBuy)}${ui.jet === 'iconic' ? '<span style="margin:0 6px">·</span>visão ICONIC, sem hubs Jet-Oil e AMPM' : ''}</div>
         <div class="active">${filters}${chips}</div>`;
     }
 
+    function mesSummary(){ const L = ui.meses.slice().sort(); return !L.length ? 'Todos os meses' : L.length <= 3 ? L.map(mesLabel).join(', ') : L.length + ' meses'; }
+    function mesesChanged(){ applyFilters(); renderRail(); renderBar(); const d = document.getElementById('hxMesSel'); if(d) d.open = true; renderView(); }
     function hubSummary(){ return !ui.hubs.length ? 'Todos os hubs' : ui.hubs.length === 1 ? ui.hubs[0] : ui.hubs.length + ' hubs selecionados'; }
     function hubSelSync(){
       const d = document.getElementById('hxHubSel'); if(!d) return;
@@ -4881,13 +4926,13 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       if(!o || !o.semana) return null;
       const rp = toRows(o.recusa_produto);
       let sem = toRows(o.semana);
-      const filt = !!mes && mes !== 'all';
-      if(filt) sem = sem.filter(r => mesOf(r.semana) === mes);
+      const filt = Array.isArray(mes) && mes.length > 0;
+      if(filt) sem = sem.filter(r => mes.includes(mesOf(r.semana)));
       const weeks = [...new Set(sem.map(r => r.semana))].sort();
       const refT = new Date(String(o.ref || refIso).slice(0, 10) + 'T23:59:59').getTime();
       const last = weeks[weeks.length - 1];
       const partialW = last && new Date(last + 'T00:00:00').getTime() + 7 * 864e5 > refT ? last : null;
-      const cutIso = filt ? mes + '-01' : (S0 && S0.meses && S0.meses.length ? S0.meses[0].mes + '-01' : '0000-00-00');
+      const cutIso = filt ? mes[0] + '-01' : (S0 && S0.meses && S0.meses.length ? S0.meses[0].mes + '-01' : '0000-00-00');
       const complete = weeks.filter(w => w !== partialW && w >= cutIso);
       return {
         sem, rp, weeks, partialW, live: !!o.live, fonte: o.fonte || '', ref: String(o.ref || refIso).slice(0, 10),
@@ -5078,7 +5123,7 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       const itensTot = sumBy(list, 'itens');
       const d4 = sumBy(list, 'ped4'), p4 = sumBy(list, 'pedPrev4');
       const head = `<div class="drill-h"><h2>${esc(title)}${cfg ? `<span class="tag">${cfg.uf}</span>` : ''}</h2>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="chip flat">${brlK(da === 'all' ? S.total.gmv_valido : (tot ? tot.gmv_valido : 0))} GMV válido</span>${scopeSeg}${O && ui.mes === 'all' ? `<div class="seg" role="group" aria-label="Janela"><button type="button" data-act="win" data-v="4" aria-pressed="${winEff() !== 'all'}">Últimas 4 semanas</button><button type="button" data-act="win" data-v="all" aria-pressed="${winEff() === 'all'}">Desde ${sinceLbl()}</button></div>` : ''}</div></div>`;
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><span class="chip flat">${brlK(da === 'all' ? S.total.gmv_valido : (tot ? tot.gmv_valido : 0))} GMV válido</span>${scopeSeg}${O && !mesFilt() ? `<div class="seg" role="group" aria-label="Janela"><button type="button" data-act="win" data-v="4" aria-pressed="${winEff() !== 'all'}">Últimas 4 semanas</button><button type="button" data-act="win" data-v="all" aria-pressed="${winEff() === 'all'}">Desde ${sinceLbl()}</button></div>` : ''}</div></div>`;
       const kp = st || O ? `<div class="grid g-kpi">
         ${k('Aceite', pct(ref.aceite), `<span>${S.ops && S.ops.hasBc ? winLbl : '% dos broadcasts, período todo'}</span>`)}
         ${k('Resposta', pct(ref.resposta), '<span>broadcasts respondidos (aceite ou recusa)</span>')}
@@ -5144,7 +5189,7 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       const fonte = O ? `<p class="note">Fonte da série semanal e das recusas por produto: ${O.live ? 'Metabase (ao vivo)' : esc(O.fonte || 'snapshot') + ' · ' + dateBR(O.ref)}. Resposta e aceite por hub: ${S.ops && S.ops.hasBc ? 'série semanal' : 'pergunta 3613 (período todo)'}.</p>` : '';
       return `<div class="stack"><div class="drill">${head}${kp}</div>${actSec}${cmpSecHtml(listAll)}${evo}${prodSec}
         <section class="panel"><div class="ph"><h2>Todos os hubs</h2><span class="hint">ordenado por score e GMV · clique para ver o detalhe</span></div>${tableHtml('sla', detailSeg)}</section>
-        ${foraSla && ui.da === 'all' ? `<p class="note">Fora do escopo do projeto: ${num(S.slaHubs.filter(r => r.da === 'Fora do escopo').length)} hubs receberam ${num(foraSla.broadcasts_recebidos)} broadcasts (${pct(foraSla.pct_recusa)} recusados, ${pct(foraSla.pct_ignorado)} ignorados) e não registraram vendas.</p>` : ''}${fonte}${ui.mes !== 'all' ? '<p class="note">Filtro de mês: contam as semanas que começam no mês. Recusas por produto não têm mês nesta consulta e seguem no período todo.</p>' : ''}</div>`;
+        ${foraSla && ui.da === 'all' ? `<p class="note">Fora do escopo do projeto: ${num(S.slaHubs.filter(r => r.da === 'Fora do escopo').length)} hubs receberam ${num(foraSla.broadcasts_recebidos)} broadcasts (${pct(foraSla.pct_recusa)} recusados, ${pct(foraSla.pct_ignorado)} ignorados) e não registraram vendas.</p>` : ''}${fonte}${mesFilt() ? '<p class="note">Filtro de mês: contam as semanas que começam no mês. Recusas por produto não têm mês nesta consulta e seguem no período todo.</p>' : ''}</div>`;
     }
 
     function modalProd(name){
@@ -5265,8 +5310,9 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       if(act === 'reload'){ e.preventDefault(); boot(true); return; }
       if(!S) return;
       if(act === 'view'){ e.preventDefault(); ui.view = t.dataset.v; renderBar(); renderView(); }
-      else if(act === 'jet'){ if(ui.jet === t.dataset.v) return; ui.jet = t.dataset.v; ui.hubs = ui.hubs.filter(k => !isJet(k)); ui.cmp = ui.cmp.map(k => k && isJet(k) ? null : k); prepView(); if(ui.mes !== 'all' && !S0.meses.some(m => m.mes === ui.mes)) ui.mes = 'all'; refreshAll(); }
+      else if(act === 'jet'){ if(ui.jet === t.dataset.v) return; ui.jet = t.dataset.v; ui.hubs = ui.hubs.filter(k => !isJet(k)); ui.cmp = ui.cmp.map(k => k && isJet(k) ? null : k); prepView(); ui.meses = ui.meses.filter(m => S0.meses.some(x => x.mes === m)); refreshAll(); }
       else if(act === 'da'){ ui.da = t.dataset.da; renderRail(); renderBar(); renderView(); }
+      else if(act === 'mesall'){ ui.meses = []; mesesChanged(); }
       else if(act === 'hubsall'){ ui.hubs = []; hubsChanged(); }
       else if(act === 'mensal') modalMensal();
       else if(act === 'hub') modalHub(t.dataset.key);
@@ -5291,12 +5337,12 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
     });
     root.addEventListener('change', e => {
       const t = e.target; if(!S || !t || !t.dataset) return;
-      if(t.dataset.filter === 'mes'){ ui.mes = t.value || 'all'; refreshAll(); }
+      if(t.dataset.filter === 'meschk'){ ui.meses = t.checked ? [...new Set(ui.meses.concat(t.value))] : ui.meses.filter(k => k !== t.value); mesesChanged(); }
       else if(t.dataset.filter === 'hubchk'){ ui.hubs = t.checked ? [...new Set(ui.hubs.concat(t.value))] : ui.hubs.filter(k => k !== t.value); hubsChanged(); }
       else if(t.dataset.cmp !== undefined){ ui.cmp[+t.dataset.cmp] = t.value || null; renderView(); }
     });
     // fecha o seletor de hubs ao clicar fora
-    document.addEventListener('click', e => { const d = document.getElementById('hxHubSel'); if(d && d.open && !d.contains(e.target)) d.open = false; });
+    document.addEventListener('click', e => { ['hxHubSel', 'hxMesSel'].forEach(id => { const d = document.getElementById(id); if(d && d.open && !d.contains(e.target)) d.open = false; }); });
     modalBody.addEventListener('click', e => {
       const t = e.target.closest('[data-act="hub"]'); if(t && S) modalHub(t.dataset.key);
     });
