@@ -4165,7 +4165,40 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
     // Visão ICONIC = sem hubs Jet-Oil e AMPM (qualquer hub com "Jet Oil"/"JetOil"/"Jet-Oil" ou "AMPM" no nome). ADD JET-OIL + AMPM = visão total.
     const JET_RE = /jet[\s-]*oil|\bam\s*\/?\s*pm\b/i;
     const isJet = n => JET_RE.test(String(n || '')) || CURTI_LABELS.has(n);
-    // volume por unidade (litros) lido do nome do produto: "1L", "1lt", "20L", "500ml"...
+    // Volume por unidade (litros): REFERÊNCIA = catálogo do Hubii Data Lake, a mesma base da métrica governada
+    // itens_pedido.volume_liters (unidades × volume do pacote, metafield de volume do catálogo).
+    // Mapa por EAN e por nome do SKU, extraído do lake em 09/12/2026 (manufacturer ICONIC: marcas Ipiranga e Texaco).
+    // SKU novo que não esteja aqui cai na leitura do nome ("1L", "1lt", "20L", "500ml"...) até o mapa ser atualizado.
+    const VOL_CATALOGO = [
+      ['7896587310211', 'Óleo Lubrificante Ipiranga F1 Master Performance 15W40 API SL 1L', 1],
+      ['7896587310419', 'Óleo Lubrificante Ipiranga F1 Master Protection 20W50 API SL 1L', 1],
+      ['7891165012914', 'Óleo Ipiranga 5w30 Api Sq F1 Master Sintético 1lt Original', 1],
+      ['7896587320838', 'Óleo Lubrificante Ipiranga F1 Master Sintético 5W30 API SP 1L', 1],
+      ['7896587324034', 'Óleo Lubrificante Ipiranga Moto Performance 10w30 SL 1L', 1],
+      ['7896587320852', 'Óleo Lubrificante Ipiranga F1 Master Sintético 5W40 API SP 1L', 1],
+      ['7896587325628', 'Óleo Lubrificante Ipiranga Moto Protection 20w50 SL 1L', 1],
+      ['7891165007613', 'Óleo Lubrificante de Motor Texaco Havoline Superior SL 20W50 1L', 1],
+      ['7891165007453', 'Óleo de Motor Texaco Havoline 15W40 SL Semissintético 1L', 1],
+      ['7891165009730', 'Aditivo para Radiador Ipiranga 1L', 1],
+      ['7891165012600', 'Óleo de Motor Texaco Havoline 5W30 SQ Sintético Dexos1 1L', 1],
+      ['7896587325901', 'Óleo Lubrificante Ipiranga F1 Sintético 0w20 SP 1L', 1],
+      ['7891165011689', 'Óleo Lubrificante Ipiranga F1 Master Performance 10w40 SP 1L', 1],
+      ['7891165012150', 'Óleo Lubrificante Ipiranga F1 Master Sintético 10w40 SP 1L', 1],
+      ['7891165011788', 'Aditivo para Radiador Ipiranga Verde 1L', 1],
+      ['7891165011214', 'Aditivo Fluido para Radiador de Carro Verde Ipiranga 1L', 1],
+    ];
+    const skuKey = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/\s+/g, ' ').trim();
+    const VOL_BY_EAN = new Map(VOL_CATALOGO.map(([e, , v]) => [String(e), v]));
+    const VOL_BY_NOME = new Map(VOL_CATALOGO.map(([, n, v]) => [skuKey(n), v]));
+    // fonte do volume de cada SKU: 'catalogo' (lake) ou 'nome' (reserva)
+    function volSku(name, ean){
+      const e = ean == null ? '' : String(ean).trim();
+      if(e && VOL_BY_EAN.has(e)) return { v: VOL_BY_EAN.get(e), src: 'catalogo' };
+      const k = skuKey(name);
+      if(VOL_BY_NOME.has(k)) return { v: VOL_BY_NOME.get(k), src: 'catalogo' };
+      return { v: volL(name), src: 'nome' };
+    }
+    // reserva: volume por unidade lido do nome do produto
     function volL(name){
       const t = String(name || '');
       let m = t.match(/(\d+(?:[.,]\d+)?)\s*ml\b/i); if(m) return parseFloat(m[1].replace(',', '.')) / 1000;
@@ -4367,7 +4400,8 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       if(ui.hubs.length && view === 'geral' && S0.semMes) out.push('Os dados de hubs vieram sem quebra mensal: a visão geral segue no total.');
       if(ui.hubs.length && view === 'geral' && !S0.semMes) out.push(`Visão geral recalculada só com ${ui.hubs.length === 1 ? 'o hub selecionado' : 'os ' + ui.hubs.length + ' hubs selecionados'} (soma da consulta por hub).${S0.slaHasPer ? '' : ' GMV cancelado por hub depende da consulta 3613 com quebra mensal.'}`);
       if(ui.jet === 'iconic' && view === 'produtos') out.push('Visão ICONIC: a consulta de produtos (3610) não tem quebra por hub, então esta aba ainda inclui as vendas dos hubs Jet-Oil e AMPM. Para separar, é preciso uma pergunta produto × hub no Metabase.');
-      if(view === 'produtos' && S0.produtos.some(p => p.volume_l == null)) out.push('Há SKUs sem volume identificável no nome (marcados com "?"): ficam fora do total de litros.');
+      if(view === 'produtos' && S0.produtos.some(p => p.volume_l == null)) out.push('Há SKUs fora do catálogo de volume e sem volume identificável no nome (marcados com "?"): ficam fora do total de litros.');
+      if(view === 'produtos' && S0.produtos.some(p => p.volume_src === 'nome' && p.volume_l != null)) out.push('SKUs marcados com * não estão no catálogo de volume de referência: o volume foi lido do nome do produto.');
       return out.map(t => `<p class="note">${esc(t)}</p>`).join('') + jetNote();
     }
 
@@ -4556,7 +4590,7 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
         live, ref, partial, meses, daTotal, daByMes, hubs, hubsByMes, semMes: !hasMes, slaTotalsBy, slaAllBy, slaHubsBy, slaHasPer, slaTotals, slaAll,
         complete: partial ? meses.slice(0, -1) : meses,
         total: mensalAll.find(r => r.mes === 'TOTAL'),
-        produtos: toRows(d.produto).map(r => { const v = volL(r.produto); return Object.assign(r, { volume_l: v, litros: v == null ? null : r.unidades * v, aditivo: isAditivo(r.produto) }); }).sort((a, b) => b.gmv_valido - a.gmv_valido),
+        produtos: toRows(d.produto).map(r => { const s = volSku(r.produto, r.ean), v = s.v; return Object.assign(r, { volume_l: v, volume_src: s.src, litros: v == null ? null : r.unidades * v, aditivo: isAditivo(r.produto) }); }).sort((a, b) => b.gmv_valido - a.gmv_valido),
         jetMeta: d.__jet || null,
         slaHubs: sla.filter(r => !String(r.hub).startsWith('>>>')),
         hubInfo: Object.fromEntries(hubs.map(h => [norm(h.hub_nome), h])),
@@ -4646,7 +4680,7 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
         ${kpi({ k: 'GMV cancelado', v: brlK(t.gmv_cancelado), sub: `<span class="chip warn">${pct(cancelPct)} do bruto</span><span>todos os status</span>`, spark: spark(S.meses.map(m => m.gmv_cancelado), S.partial) })}
         ${(() => {
           const L = litrosTotal(), lm = m => litrosDe(m);
-          const sub = (last && prev && lm(last) != null) ? chipVar(lm(last), lm(prev)) + `<span>${esc(mesLabel(last.mes))} vs ${esc(mesLabel(prev.mes))}</span>` : `<span>${L == null ? 'precisa da consulta produto × mês × hub' : 'unidades × volume do SKU'}</span>`;
+          const sub = (last && prev && lm(last) != null) ? chipVar(lm(last), lm(prev)) + `<span>${esc(mesLabel(last.mes))} vs ${esc(mesLabel(prev.mes))}</span>` : `<span>${L == null ? 'precisa da consulta produto × mês × hub' : 'unidades × volume do catálogo'}</span>`;
           return kpi({ k: 'Litros vendidos', v: L == null ? '—' : nf0.format(L) + ' L', sub, spark: volUnico() != null ? spark(S.meses.map(lm), S.partial) : '' });
         })()}
       </div>`;
@@ -4772,7 +4806,7 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       prod: () => ({
         file: 'produtos', def: { k: 'gmv_valido', dir: -1 }, search: r => r.produto, ph: 'Buscar produto…',
         cols: [
-          { k: 'produto', l: 'Produto', left: 1, name: 1, f: (v, r) => `<span class="chip ${r.volume_l == null ? 'warn' : 'flat'}" title="volume por unidade, lido do nome do SKU" style="margin-right:6px">${volTxt(r.volume_l)}</span>${esc(v)}`, raw: v => v },
+          { k: 'produto', l: 'Produto', left: 1, name: 1, f: (v, r) => `<span class="chip ${r.volume_l == null ? 'warn' : 'flat'}" title="${r.volume_src === 'catalogo' ? 'volume por unidade do catálogo (Hubii Data Lake)' : 'volume por unidade lido do nome do SKU (fora do catálogo de referência)'}" style="margin-right:6px">${volTxt(r.volume_l)}${r.volume_src === 'nome' && r.volume_l != null ? '*' : ''}</span>${esc(v)}`, raw: v => v },
           { k: 'gmv_valido', l: 'GMV válido', f: brl }, { k: 'pct_gmv', l: '% GMV', f: pct }, { k: 'pct_acumulado', l: '% acum.', f: pct },
           { k: 'unidades', l: 'Unid.', f: num }, { k: 'litros', l: 'Litros', f: v => v == null ? '—' : num(v) + ' L', raw: v => v }, { k: 'pedidos_validos', l: 'Pedidos', f: num }, { k: 'hubs_que_venderam', l: 'Hubs', f: num },
         ],
@@ -5221,7 +5255,7 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
     }
     function footerHtml(){
       return `<footer><p><b>Fonte:</b> Hubii Data Lake (Redshift). ${S.live ? 'Dados lidos ao vivo.' : 'Dados do snapshot' + (S.generatedAt ? ' de ' + dateBR(S.generatedAt) : '') + '.'}</p>
-        <p><b>Regras:</b> GMV válido exclui pedidos cancelados; GMV bruto inclui todos os status. Ticket médio = GMV válido ÷ pedidos válidos. ${S.partial ? 'O mês em curso é parcial (*). ' : ''}A DA é definida pela UF do hub (SP → TreviLub, RS → Makena, MG → BelLub). Pedidos ainda sem hub alocado não entram nas visões por DA. Litros = unidades × volume do SKU (lido do nome). Visão ICONIC = sem hubs com Jet-Oil ou AMPM no nome; ADD JET-OIL + AMPM = visão total.</p></footer>`;
+        <p><b>Regras:</b> GMV válido exclui pedidos cancelados; GMV bruto inclui todos os status. Ticket médio = GMV válido ÷ pedidos válidos. ${S.partial ? 'O mês em curso é parcial (*). ' : ''}A DA é definida pela UF do hub (SP → TreviLub, RS → Makena, MG → BelLub). Pedidos ainda sem hub alocado não entram nas visões por DA. Litros = unidades × volume do SKU pelo catálogo do Hubii Data Lake (mesma base da métrica governada volume_liters); SKU fora do catálogo usa o volume lido do nome. Visão ICONIC = sem hubs com Jet-Oil ou AMPM no nome; ADD JET-OIL + AMPM = visão total.</p></footer>`;
     }
     function renderRail(){ const el = document.getElementById('hxRail'); if(el) el.innerHTML = railHtml(); }
     function renderBar(){ const el = document.getElementById('hxBar'); if(el) el.innerHTML = barHtml(); }
