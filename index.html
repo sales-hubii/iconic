@@ -4672,10 +4672,13 @@ details.ata-old > summary{ cursor:pointer; list-style:none; font-size:14px; }
       const vs = key => (last && prev) ? chipVar(last[key], prev[key]) + `<span>${esc(mesLabel(last.mes))} vs ${esc(mesLabel(prev.mes))}</span>` : '';
       const cancelPct = t.gmv_todos_status && t.gmv_cancelado != null ? 100 * t.gmv_cancelado / t.gmv_todos_status : null;
       const ticket = S.pedidosValidos ? t.gmv_valido / S.pedidosValidos : null;
-      const ticketSeries = S.meses.map(m => { const p = (S.daByMes[m.mes] || []).reduce((s, r) => s + (r.pedidos_validos || 0), 0); return p ? m.gmv_valido / p : null; });
+      // pedidos válidos por mês (pergunta 3611, mesma regra do GMV válido: sem cancelados, devolvidos e em devolução)
+      const pvMes = m => (S.daByMes[m.mes] || []).reduce((s, r) => s + (r.pedidos_validos || 0), 0);
+      const ticketSeries = S.meses.map(m => { const p = pvMes(m); return p ? m.gmv_valido / p : null; });
+      const pvSub = (last && prev && pvMes(prev)) ? chipVar(pvMes(last), pvMes(prev)) + `<span>${esc(mesLabel(last.mes))} vs ${esc(mesLabel(prev.mes))}</span>` : `<span>${num(t.unidades)} unidades</span>`;
       return `<div class="grid g-kpi">
         ${kpi({ k: 'GMV válido', v: brlK(t.gmv_valido), hero: true, click: 'mensal', sub: vs('gmv_valido'), spark: spark(S.meses.map(m => m.gmv_valido), S.partial) })}
-        ${kpi({ k: 'Pedidos', v: num(t.pedidos), sub: vs('pedidos') || `<span>${num(t.unidades)} unidades</span>`, spark: spark(S.meses.map(m => m.pedidos), S.partial) })}
+        ${kpi({ k: 'Pedidos válidos', v: num(S.pedidosValidos), sub: pvSub, spark: spark(S.meses.map(pvMes), S.partial) })}
         ${kpi({ k: 'Ticket médio', v: brl(ticket), sub: '<span>GMV válido ÷ pedidos válidos</span>', spark: spark(ticketSeries, S.partial) })}
         ${kpi({ k: 'GMV cancelado', v: brlK(t.gmv_cancelado), sub: `<span class="chip warn">${pct(cancelPct)} do bruto</span><span>todos os status</span>`, spark: spark(S.meses.map(m => m.gmv_cancelado), S.partial) })}
         ${(() => {
